@@ -10,10 +10,12 @@ import pathlib
 import sys
 
 from .roofline import (
+    API_PRICING_PER_1M,
     DEFAULT_WORKLOADS,
     HARDWARE_PRESETS,
     KV_DTYPE_BYTES,
     MODEL_PRESETS,
+    audit_cache_cost,
     run_benchmark_suite,
     simulate_kv_workload,
 )
@@ -37,6 +39,13 @@ def main(argv: list[str] | None = None) -> int:
     suite_p = sub.add_parser("suite", help="Run the full deterministic benchmark suite")
     suite_p.add_argument("--out", default="", help="Optional output JSON file path")
 
+    audit_p = sub.add_parser("audit-cache", help="Audit prompt-cache savings vs cloud markup vs self-hosted cost")
+    audit_p.add_argument("--tier", default="claude-sonnet", choices=sorted(API_PRICING_PER_1M.keys()))
+    audit_p.add_argument("--input-m", type=float, default=500.0)
+    audit_p.add_argument("--output-m", type=float, default=50.0)
+    audit_p.add_argument("--hit-rate", type=float, default=0.72)
+    audit_p.add_argument("--markup", type=float, default=1.5)
+
     sub.add_parser("presets", help="List built-in model, hardware, and workload presets")
 
     args = parser.parse_args(argv)
@@ -52,6 +61,17 @@ def main(argv: list[str] | None = None) -> int:
                 indent=2,
             )
         )
+        return 0
+
+    if args.cmd == "audit-cache":
+        res = audit_cache_cost(
+            model_tier=args.tier,
+            monthly_input_tokens_m=args.input_m,
+            monthly_output_tokens_m=args.output_m,
+            cache_hit_rate=args.hit_rate,
+            cloud_markup_multiplier=args.markup,
+        )
+        print(json.dumps(res, indent=2))
         return 0
 
     if args.cmd == "suite":
