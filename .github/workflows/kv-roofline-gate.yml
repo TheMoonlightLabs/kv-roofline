@@ -1,0 +1,27 @@
+name: KV-Roofline GPU Fleet & OOM Regression Gate
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  kv-roofline-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run KV-Roofline unit tests
+        run: PYTHONPATH=src python3 -m unittest discover -s tests -v
+      - name: Verify 2KB-shared vs BF16 capacity gate
+        run: |
+          PYTHONPATH=src python3 -m kvbench.cli run \
+            --model qwen3-4b --hw l4-24gb --kv-dtype 2kb_shared \
+            --batch 8 --prompt 32768 --gen 256 --format json | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d['fits_hbm'] is True, f'OOM regression: {d}'
+          assert d['cost_per_1m_tokens_usd'] < 1.0, f'Cost regression: {d}'
+          print('PASS: KV-Roofline fleet gate:', d['max_concurrent_seqs'], 'seqs @ $', d['cost_per_1m_tokens_usd'], '/1M tok')
+          "
