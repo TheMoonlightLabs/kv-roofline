@@ -52,6 +52,7 @@ function simulate(params) {
   const blockSize = Number(params.block_size ?? 16);
   const weightBytes = Number(params.weight_bytes_per_param ?? 2.0);
   const cpuOffload = Number(params.cpu_offload_ratio ?? 0.0);
+  const tpSize = Math.max(1, Math.floor(Number(params.tp_size ?? 1)));
 
   if (!Number.isFinite(batchSize) || batchSize <= 0 || !Number.isFinite(promptLen) || promptLen < 0 || !Number.isFinite(genLen) || genLen <= 0) {
     throw new Error("batch_size and gen_len must be > 0; prompt_len >= 0");
@@ -72,8 +73,9 @@ function simulate(params) {
   const offloadedKvGb = totalKvGb * cpuOffload;
 
   const weightsGb = (model.weight_params_b * 1e9 * weightBytes) / gib;
-  const availKvHbmGb = Math.max(0, hw.hbm_capacity_gb * 0.9 - weightsGb);
-  const fitsHbm = weightsGb + hbmKvGb <= hw.hbm_capacity_gb * 0.9;
+  const clusterHbmGb = hw.hbm_capacity_gb * tpSize;
+  const availKvHbmGb = Math.max(0, clusterHbmGb * 0.9 - weightsGb);
+  const fitsHbm = weightsGb + hbmKvGb <= clusterHbmGb * 0.9;
 
   const sharedPrefixGb = (sharedToks * bytesPerTok * (1 - cpuOffload)) / gib;
   const perSeqHbmGb = (perSeqKvToks * bytesPerTok * (1 - cpuOffload)) / gib;
@@ -91,19 +93,20 @@ function simulate(params) {
   const ai = decodeFlops / Math.max(totalHbmRead, 1.0);
   const ridge = (hw.peak_tflops_fp16 * 1e12) / (hw.hbm_bandwidth_gbps * 1e9);
 
-  const memTime = totalHbmRead / (hw.hbm_bandwidth_gbps * 1e9);
-  const compTime = decodeFlops / (hw.peak_tflops_fp16 * 1e12);
-  const offloadTime = (kvReadBytes * cpuOffload) / (hw.pcie_bw_gbps * 1e9);
+  const memTime = totalHbmRead / (hw.hbm_bandwidth_gbps * tpSize * 1e9);
+  const compTime = decodeFlops / (hw.peak_tflops_fp16 * tpSize * 1e12);
+  const offloadTime = (kvReadBytes * cpuOffload) / (hw.pcie_bw_gbps * tpSize * 1e9);
   const cpuOffloadBound = offloadTime > Math.max(memTime, compTime);
   const stepTime = Math.max(memTime, compTime, offloadTime);
   const regime = cpuOffloadBound ? "pcie-offload-bound" : compTime >= memTime ? "compute-bound" : "memory-bound";
   const throughput = batchSize / Math.max(stepTime, 1e-9);
-  const costPer1M = (hw.hourly_usd / Math.max(throughput * 3600, 1.0)) * 1e6;
+  const costPer1M = ((hw.hourly_usd * tpSize) / Math.max(throughput * 3600, 1.0)) * 1e6;
 
   return {
     model: model.name,
     attention_type: model.attention_type,
     hardware: hw.name,
+    tp_size: tpSize,
     kv_dtype: kvDtype,
     batch_size: batchSize,
     prompt_len: promptLen,
@@ -115,7 +118,7 @@ function simulate(params) {
     weights_gb: Number(weightsGb.toFixed(3)),
     kv_cache_gb: Number(hbmKvGb.toFixed(4)),
     offloaded_kv_gb: Number(offloadedKvGb.toFixed(4)),
-    hbm_capacity_gb: hw.hbm_capacity_gb,
+    hbm_capacity_gb: clusterHbmGb,
     fits_hbm: fitsHbm,
     max_concurrent_seqs: maxConcurrent,
     arithmetic_intensity_flops_per_byte: Number(ai.toFixed(3)),
@@ -285,7 +288,7 @@ export default {
         return jsonResponse({
           ok: true,
           service: "kv-roofline-api",
-          version: "0.4.2",
+          version: "0.4.3",
           prop2_sha256_proofs: true,
           endpoints: ["GET /health", "GET /presets", "GET /.well-known/x402", "POST /simulate", "POST /batch", "POST /recommend", "POST /audit-cache-cost"],
           explorer: "https://themoonlightlabs.github.io/kv-roofline/",
