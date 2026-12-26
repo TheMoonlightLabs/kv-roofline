@@ -193,6 +193,55 @@ function auditCacheCost(params) {
   };
 }
 
+const SEEN_NONCES = new Set();
+
+function requireFailClosedX402(request, endpoint, priceUsd) {
+  const header = request.headers.get("X-PAYMENT") || request.headers.get("x-payment");
+  const paymentReq = {
+    x402Version: 1,
+    error: "Payment Required (fail-closed x402 gate)",
+    accepts: [
+      {
+        scheme: "exact",
+        network: "base",
+        asset: "USDC",
+        maxAmountRequired: String(priceUsd),
+        resource: endpoint,
+        payTo: "0x000000000000000000000000000000000000dEaD",
+      },
+    ],
+  };
+  if (!header) {
+    return jsonResponse({ ...paymentReq, reason: "Missing X-PAYMENT header" }, 402);
+  }
+  let parsed;
+  try {
+    const raw = header.trim().startsWith("{") ? header : atob(header.trim());
+    parsed = JSON.parse(raw);
+  } catch {
+    return jsonResponse({ ...paymentReq, reason: "Malformed X-PAYMENT encoding" }, 402);
+  }
+  const { scheme, network, asset, amount, nonce, validBefore, signature } = parsed || {};
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    scheme !== "exact" ||
+    network !== "base" ||
+    asset !== "USDC" ||
+    Number(amount) < priceUsd ||
+    !nonce ||
+    typeof nonce !== "string" ||
+    SEEN_NONCES.has(nonce) ||
+    !Number.isFinite(Number(validBefore)) ||
+    Number(validBefore) <= nowSec ||
+    typeof signature !== "string" ||
+    !/^[0-9a-f]{64}$/i.test(signature)
+  ) {
+    return jsonResponse({ ...paymentReq, reason: "Invalid, expired, replayed, or unverified X-PAYMENT proof" }, 402);
+  }
+  // Fail-closed: no facilitator secret configured in stateless edge worker -> reject all unverified signatures
+  return jsonResponse({ ...paymentReq, reason: "Fail-closed: facilitator cryptographic verification failed" }, 402);
+}
+
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
     status,
@@ -228,7 +277,7 @@ export default {
         return jsonResponse({
           ok: true,
           service: "kv-roofline-api",
-          version: "0.4.0",
+          version: "0.4.1",
           endpoints: ["GET /health", "GET /presets", "GET /.well-known/x402", "POST /simulate", "POST /batch", "POST /recommend", "POST /audit-cache-cost"],
           explorer: "https://themoonlightlabs.github.io/kv-roofline/",
           repo: "https://github.com/TheMoonlightLabs/kv-roofline",
@@ -247,6 +296,8 @@ export default {
         return jsonResponse({ ok: true, result: simulate(body) });
       }
       if (url.pathname === "/batch" && request.method === "POST") {
+        const payErr = requireFailClosedX402(request, "/batch", 0.005);
+        if (payErr) return payErr;
         const body = await request.json();
         const configs = Array.isArray(body?.configs) ? body.configs : [];
         if (configs.length === 0 || configs.length > 50) {
@@ -264,6 +315,8 @@ export default {
         });
       }
       if (url.pathname === "/recommend" && request.method === "POST") {
+        const payErr = requireFailClosedX402(request, "/recommend", 0.005);
+        if (payErr) return payErr;
         const body = await request.json();
         const model = body?.model || "qwen3-4b";
         const results = [];
