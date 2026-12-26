@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KV-Roofline // Interactive LLM KV-Cache &amp; Serving Visualizer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="badge">KV-ROOFLINE</span>
+        <div>
+          <h1>LLM KV-Cache &amp; Prefix-Sharing Roofline Lab</h1>
+          <p class="subtitle">Interactive serving bottleneck explorer grounded in arXiv cs.DC / cs.LG KV-cache research</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <label class="file-btn">
+          Import kvbench JSON
+          <input type="file" id="jsonUpload" accept=".json" hidden />
+        </label>
+        <button class="btn-outline" id="exportBtn">Export Config JSON</button>
+      </div>
+    </header>
+
+    <main class="grid">
+      <aside class="panel controls">
+        <h2>WORKLOAD &amp; HARDWARE</h2>
+        <div class="field">
+          <label for="modelPreset">Model Architecture</label>
+          <select id="modelPreset">
+            <option value="llama3-70b">Llama-3 70B (GQA 8, FP16)</option>
+            <option value="qwen25-32b">Qwen-2.5 32B (GQA 8, FP16)</option>
+            <option value="deepseek-v3">DeepSeek-V3 (MLA Compressed)</option>
+            <option value="mistral-7b">Mistral 7B (GQA 8, FP16)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="gpuPreset">Accelerator</label>
+          <select id="gpuPreset">
+            <option value="h100">NVIDIA H100 SXM (3.35 TB/s, 989 TFLOPS)</option>
+            <option value="a100">NVIDIA A100 80GB (2.04 TB/s, 312 TFLOPS)</option>
+            <option value="l40s">NVIDIA L40S (0.86 TB/s, 362 TFLOPS)</option>
+          </select>
+        </div>
+        <div class="slider-field">
+          <div class="slider-head"><span>Batch Size</span><strong id="batchVal">32</strong></div>
+          <input type="range" id="batchSlider" min="1" max="256" value="32" />
+        </div>
+        <div class="slider-field">
+          <div class="slider-head"><span>Context Length (tokens)</span><strong id="ctxVal">8,192</strong></div>
+          <input type="range" id="ctxSlider" min="512" max="65536" step="512" value="8192" />
+        </div>
+        <div class="slider-field">
+          <div class="slider-head"><span>Prefix-Sharing Hit Rate</span><strong id="prefixVal">45%</strong></div>
+          <input type="range" id="prefixSlider" min="0" max="95" step="5" value="45" />
+        </div>
+        <div class="regime-card" id="regimeCard">
+          <div class="regime-label">CURRENT REGIME</div>
+          <div class="regime-value" id="regimeVal">MEMORY-BANDWIDTH BOUND</div>
+          <p class="regime-note" id="regimeNote">KV-cache reads dominate step latency. Increasing prefix sharing or batch size improves arithmetic intensity.</p>
+        </div>
+      </aside>
+      <section class="panel viz">
+        <div class="kpi-row">
+          <div class="kpi"><div class="kpi-label">ARITHMETIC INTENSITY</div><div class="kpi-val" id="aiVal">0.0 <span class="unit">FLOP/B</span></div></div>
+          <div class="kpi"><div class="kpi-label">ATTAINABLE THROUGHPUT</div><div class="kpi-val" id="tpotVal">0 <span class="unit">tok/s</span></div></div>
+          <div class="kpi"><div class="kpi-label">EFFECTIVE KV FOOTPRINT</div><div class="kpi-val" id="kvMemVal">0.0 <span class="unit">GB</span></div></div>
+          <div class="kpi"><div class="kpi-label">PREFIX SAVINGS</div><div class="kpi-val accent" id="savingsVal">0.0 <span class="unit">GB</span></div></div>
+        </div>
+        <div class="canvas-box"><canvas id="rooflineCanvas" width="760" height="360"></canvas></div>
+        <div class="breakdown">
+          <h3>MEMORY FOOTPRINT BREAKDOWN (80 GB HBM)</h3>
+          <div class="mem-bar">
+            <div class="mem-seg weights" id="segWeights" style="width:40%"></div>
+            <div class="mem-seg kv" id="segKv" style="width:25%"></div>
+            <div class="mem-seg free" id="segFree" style="width:35%"></div>
+          </div>
+          <div class="mem-legend">
+            <span><i class="dot weights"></i> Model Weights</span>
+            <span><i class="dot kv"></i> Effective KV Cache</span>
+            <span><i class="dot free"></i> Free HBM</span>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
