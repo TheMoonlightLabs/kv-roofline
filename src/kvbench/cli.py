@@ -1,13 +1,22 @@
 """KV-Roofline CLI."""
 
 from __future__ import annotations
+
 import argparse
 import csv
 import io
 import json
+import pathlib
 import sys
 
-from .roofline import HARDWARE_PRESETS, MODEL_PRESETS, simulate_kv_workload
+from .roofline import (
+    DEFAULT_WORKLOADS,
+    HARDWARE_PRESETS,
+    KV_DTYPE_BYTES,
+    MODEL_PRESETS,
+    run_benchmark_suite,
+    simulate_kv_workload,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -17,17 +26,44 @@ def main(argv: list[str] | None = None) -> int:
     run_p = sub.add_parser("run", help="Run a KV-cache roofline simulation")
     run_p.add_argument("--model", default="llama-3-8b", choices=sorted(MODEL_PRESETS.keys()))
     run_p.add_argument("--hw", default="h100-sxm", choices=sorted(HARDWARE_PRESETS.keys()))
+    run_p.add_argument("--kv-dtype", default="bf16", choices=sorted(KV_DTYPE_BYTES.keys()))
     run_p.add_argument("--batch", type=int, default=16)
     run_p.add_argument("--prompt", type=int, default=2048)
     run_p.add_argument("--gen", type=int, default=256)
     run_p.add_argument("--prefix-share", type=float, default=0.0)
+    run_p.add_argument("--cpu-offload", type=float, default=0.0)
     run_p.add_argument("--format", default="json", choices=["json", "csv"])
 
-    sub.add_parser("presets", help="List built-in model and hardware presets")
+    suite_p = sub.add_parser("suite", help="Run the full deterministic benchmark suite")
+    suite_p.add_argument("--out", default="", help="Optional output JSON file path")
+
+    sub.add_parser("presets", help="List built-in model, hardware, and workload presets")
 
     args = parser.parse_args(argv)
     if args.cmd == "presets":
-        print(json.dumps({"models": sorted(MODEL_PRESETS.keys()), "hardware": sorted(HARDWARE_PRESETS.keys())}, indent=2))
+        print(
+            json.dumps(
+                {
+                    "models": sorted(MODEL_PRESETS.keys()),
+                    "hardware": sorted(HARDWARE_PRESETS.keys()),
+                    "kv_dtypes": sorted(KV_DTYPE_BYTES.keys()),
+                    "workloads": sorted(DEFAULT_WORKLOADS.keys()),
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.cmd == "suite":
+        rows = run_benchmark_suite()
+        payload = json.dumps({"suite": "kv-roofline-v0.2", "count": len(rows), "results": rows}, indent=2)
+        if args.out:
+            out_path = pathlib.Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(payload + "\n", encoding="utf-8")
+            print(f"Wrote {len(rows)} benchmark rows to {out_path}")
+        else:
+            print(payload)
         return 0
 
     res = simulate_kv_workload(
@@ -37,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
         prompt_len=args.prompt,
         gen_len=args.gen,
         prefix_share_ratio=args.prefix_share,
+        kv_dtype=args.kv_dtype,
+        cpu_offload_ratio=args.cpu_offload,
     )
     if args.format == "json":
         print(json.dumps(res, indent=2))
