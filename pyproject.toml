@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kvbench"
+version = "0.1.0"
+description = "Reproducible LLM KV-cache, prefix-sharing, and serving roofline benchmarker"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = []
+
+[project.scripts]
+kvbench = "kvbench.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
