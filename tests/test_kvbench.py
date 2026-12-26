@@ -7,6 +7,7 @@ from kvbench.cli import main
 from kvbench.roofline import (
     HARDWARE_PRESETS,
     MODEL_PRESETS,
+    audit_cache_cost,
     kv_bytes_per_token,
     run_benchmark_suite,
     simulate_kv_workload,
@@ -64,6 +65,13 @@ class TestKVRoopline(unittest.TestCase):
         self.assertEqual(data["model"], "llama-3-8b")
         self.assertEqual(data["regime"], "memory-bound")
         self.assertEqual(run_benchmark_suite(), run_benchmark_suite())
+
+    def test_audit_cache_cost_parity(self):
+        audit = audit_cache_cost("claude-sonnet", 500.0, 50.0, 0.72, 1.5)
+        self.assertEqual(audit["direct_api_uncached_usd"], 2250.0)
+        self.assertEqual(audit["direct_api_cached_usd"], 1383.0)
+        self.assertEqual(audit["monthly_cloud_markup_waste_usd"], 691.5)
+        self.assertLess(audit["self_hosted_est_usd"], audit["direct_api_cached_usd"])
 
 
 if __name__ == "__main__":
