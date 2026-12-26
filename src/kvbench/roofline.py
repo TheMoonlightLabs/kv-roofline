@@ -215,6 +215,57 @@ def simulate_kv_workload(
     }
 
 
+API_PRICING_PER_1M: Dict[str, Dict[str, float]] = {
+    "claude-sonnet": {"input": 3.0, "output": 15.0, "cache_read": 0.30, "cache_write": 3.75},
+    "claude-opus": {"input": 15.0, "output": 75.0, "cache_read": 1.50, "cache_write": 18.75},
+    "gpt-4o": {"input": 2.50, "output": 10.0, "cache_read": 1.25, "cache_write": 2.50},
+    "gemini-2.5-pro": {"input": 1.25, "output": 10.0, "cache_read": 0.31, "cache_write": 1.25},
+}
+
+
+def audit_cache_cost(
+    model_tier: str = "claude-sonnet",
+    monthly_input_tokens_m: float = 500.0,
+    monthly_output_tokens_m: float = 50.0,
+    cache_hit_rate: float = 0.72,
+    cloud_markup_multiplier: float = 1.5,
+    self_host_model: str = "llama-3-8b",
+    self_host_hw: str = "h100-sxm",
+    kv_dtype: str = "fp8",
+) -> dict:
+    """Compare direct API (uncached vs cached), cloud-wrapped markup, and self-hosted KV-Roofline cost."""
+    if model_tier not in API_PRICING_PER_1M:
+        raise ValueError(f"Unknown model_tier: {model_tier}")
+    if monthly_input_tokens_m < 0 or monthly_output_tokens_m < 0 or not (0.0 <= cache_hit_rate <= 1.0) or cloud_markup_multiplier < 1.0:
+        raise ValueError("Invalid cache-cost audit parameters")
+
+    p = API_PRICING_PER_1M[model_tier]
+    direct_uncached = monthly_input_tokens_m * p["input"] + monthly_output_tokens_m * p["output"]
+    cached_input = monthly_input_tokens_m * (cache_hit_rate * p["cache_read"] + (1.0 - cache_hit_rate) * p["cache_write"])
+    direct_cached = cached_input + monthly_output_tokens_m * p["output"]
+    cloud_cached = direct_cached * cloud_markup_multiplier
+
+    sim = simulate_kv_workload(
+        MODEL_PRESETS[self_host_model],
+        HARDWARE_PRESETS[self_host_hw],
+        batch_size=16,
+        prompt_len=8192,
+        gen_len=512,
+        prefix_share_ratio=cache_hit_rate,
+        kv_dtype=kv_dtype,
+    )
+    self_hosted = (monthly_input_tokens_m + monthly_output_tokens_m) * sim["cost_per_1m_tokens_usd"]
+    return {
+        "model_tier": model_tier,
+        "direct_api_uncached_usd": round(direct_uncached, 2),
+        "direct_api_cached_usd": round(direct_cached, 2),
+        "cloud_wrapped_cached_usd": round(cloud_cached, 2),
+        "self_hosted_est_usd": round(self_hosted, 2),
+        "monthly_savings_from_caching_usd": round(direct_uncached - direct_cached, 2),
+        "monthly_cloud_markup_waste_usd": round(cloud_cached - direct_cached, 2),
+    }
+
+
 def run_benchmark_suite() -> List[dict]:
     """Run a deterministic cross-product benchmark suite for outside ML engineers."""
     results: List[dict] = []
