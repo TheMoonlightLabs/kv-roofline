@@ -3,15 +3,30 @@ import unittest
 from io import StringIO
 from unittest.mock import patch
 
-from kvbench.roofline import HARDWARE_PRESETS, MODEL_PRESETS, kv_bytes_per_token, simulate_kv_workload
 from kvbench.cli import main
+from kvbench.roofline import (
+    HARDWARE_PRESETS,
+    MODEL_PRESETS,
+    kv_bytes_per_token,
+    run_benchmark_suite,
+    simulate_kv_workload,
+)
 
 
 class TestKVRoopline(unittest.TestCase):
-    def test_kv_bytes_per_token(self):
-        m = MODEL_PRESETS["llama-3-8b"]
-        # 2 * 32 * 8 * 128 * 2 = 131072 bytes (128 KiB)
-        self.assertEqual(kv_bytes_per_token(m), 131072)
+    def test_kv_bytes_per_token_llama_and_qwen3(self):
+        # Llama-3-8B: 2 * 32 * 8 * 128 * 2 = 131,072 bytes (128 KiB)
+        self.assertEqual(kv_bytes_per_token(MODEL_PRESETS["llama-3-8b"]), 131072)
+        # Qwen3-4B (arXiv:2612.40502): 2 * 36 * 8 * 128 * 2 = 147,456 bytes (~147 KB/tok)
+        self.assertEqual(kv_bytes_per_token(MODEL_PRESETS["qwen3-4b"]), 147456)
+        # 2KB shared cross-layer code (arXiv:2612.40502): 72x compression on Qwen3-4B
+        self.assertEqual(kv_bytes_per_token(MODEL_PRESETS["qwen3-4b"], kv_dtype="2kb_shared"), 2048)
+
+    def test_deepseek_v3_mla_compression(self):
+        # DeepSeek-V3 MLA: 61 * (512 + 64) * 2 = 70,272 bytes/tok (smaller than Llama-3-8B GQA!)
+        mla_bytes = kv_bytes_per_token(MODEL_PRESETS["deepseek-v3"])
+        self.assertEqual(mla_bytes, 70272)
+        self.assertLess(mla_bytes, kv_bytes_per_token(MODEL_PRESETS["llama-3-8b"]))
 
     def test_prefix_sharing_reduces_kv_cache(self):
         m = MODEL_PRESETS["llama-3-8b"]
@@ -21,13 +36,26 @@ class TestKVRoopline(unittest.TestCase):
         self.assertLess(half_share["kv_cache_gb"], no_share["kv_cache_gb"])
         self.assertGreater(half_share["est_throughput_tok_s"], no_share["est_throughput_tok_s"])
 
-    def test_oom_detection(self):
-        m = MODEL_PRESETS["llama-3-70b"]
-        hw = HARDWARE_PRESETS["rtx-4090"]
-        res = simulate_kv_workload(m, hw, batch_size=64, prompt_len=4096, gen_len=512)
-        self.assertFalse(res["fits_hbm"])
+    def test_oom_detection_and_2kb_unlock(self):
+        # Qwen3-4B on 24GB L4 at 32k context: bf16 OOMs at small batch, 2kb_shared unlocks large batch
+        m = MODEL_PRESETS["qwen3-4b"]
+        hw = HARDWARE_PRESETS["l4-24gb"]
+        bf16 = simulate_kv_workload(m, hw, batch_size=8, prompt_len=32768, gen_len=256, kv_dtype="bf16")
+        shared_2kb = simulate_kv_workload(m, hw, batch_size=8, prompt_len=32768, gen_len=256, kv_dtype="2kb_shared")
+        self.assertFalse(bf16["fits_hbm"])
+        self.assertTrue(shared_2kb["fits_hbm"])
+        self.assertGreater(shared_2kb["max_concurrent_seqs"], bf16["max_concurrent_seqs"] * 20)
 
-    def test_cli_json_output(self):
+    def test_cpu_offload_bottleneck_detection(self):
+        m = MODEL_PRESETS["llama-3-70b"]
+        hw = HARDWARE_PRESETS["h100-sxm"]
+        res = simulate_kv_workload(
+            m, hw, batch_size=16, prompt_len=32768, gen_len=256, kv_dtype="bf16", cpu_offload_ratio=0.8
+        )
+        self.assertTrue(res["cpu_offload_bound"])
+        self.assertEqual(res["regime"], "pcie-offload-bound")
+
+    def test_cli_json_output_and_suite_determinism(self):
         out = StringIO()
         with patch("sys.stdout", out):
             rc = main(["run", "--model", "llama-3-8b", "--hw", "h100-sxm", "--batch", "8", "--format", "json"])
@@ -35,6 +63,7 @@ class TestKVRoopline(unittest.TestCase):
         data = json.loads(out.getvalue())
         self.assertEqual(data["model"], "llama-3-8b")
         self.assertEqual(data["regime"], "memory-bound")
+        self.assertEqual(run_benchmark_suite(), run_benchmark_suite())
 
 
 if __name__ == "__main__":
