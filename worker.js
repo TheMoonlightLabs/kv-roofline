@@ -128,6 +128,71 @@ function simulate(params) {
   };
 }
 
+const API_PRICING_PER_1M = {
+  "claude-sonnet": { input: 3.0, output: 15.0, cache_read: 0.30, cache_write: 3.75 },
+  "claude-opus": { input: 15.0, output: 75.0, cache_read: 1.50, cache_write: 18.75 },
+  "gpt-4o": { input: 2.50, output: 10.0, cache_read: 1.25, cache_write: 2.50 },
+  "gemini-2.5-pro": { input: 1.25, output: 10.0, cache_read: 0.31, cache_write: 1.25 },
+};
+
+function auditCacheCost(params) {
+  const tier = String(params.model_tier || "claude-sonnet");
+  const pricing = API_PRICING_PER_1M[tier];
+  if (!pricing) throw new Error(`Unknown model_tier: ${tier}. Choose from ${Object.keys(API_PRICING_PER_1M).join(", ")}`);
+
+  const inputM = Number(params.monthly_input_tokens_m ?? 500);
+  const outputM = Number(params.monthly_output_tokens_m ?? 50);
+  const hitRate = Number(params.cache_hit_rate ?? 0.72);
+  const markup = Number(params.cloud_markup_multiplier ?? 1.5);
+  if (inputM < 0 || outputM < 0 || hitRate < 0 || hitRate > 1 || markup < 1.0) {
+    throw new Error("Invalid audit parameters");
+  }
+
+  const directUncached = inputM * pricing.input + outputM * pricing.output;
+  const cachedInputCost = inputM * (hitRate * pricing.cache_read + (1 - hitRate) * pricing.cache_write);
+  const directCached = cachedInputCost + outputM * pricing.output;
+  const cloudWrappedCached = directCached * markup;
+  const cloudWrappedUncached = directUncached * markup;
+
+  const selfModel = String(params.self_host_model || "llama-3-8b");
+  const selfHw = String(params.self_host_hw || "h100-sxm");
+  const selfKv = String(params.kv_dtype || "fp8");
+  const sim = simulate({
+    model: selfModel,
+    hw: selfHw,
+    kv_dtype: selfKv,
+    batch_size: 16,
+    prompt_len: 8192,
+    gen_len: 512,
+    prefix_share_ratio: hitRate,
+  });
+  const selfHostedMonthly = (inputM + outputM) * sim.cost_per_1m_tokens_usd;
+
+  const options = [
+    { option: "direct_api_cached", monthly_usd: Number(directCached.toFixed(2)) },
+    { option: "cloud_wrapped_cached", monthly_usd: Number(cloudWrappedCached.toFixed(2)) },
+    { option: `self_hosted_${selfModel}_${selfHw}_${selfKv}`, monthly_usd: Number(selfHostedMonthly.toFixed(2)) },
+  ].sort((a, b) => a.monthly_usd - b.monthly_usd);
+
+  return {
+    model_tier: tier,
+    monthly_input_tokens_m: inputM,
+    monthly_output_tokens_m: outputM,
+    cache_hit_rate: hitRate,
+    cloud_markup_multiplier: markup,
+    direct_api_uncached_usd: Number(directUncached.toFixed(2)),
+    direct_api_cached_usd: Number(directCached.toFixed(2)),
+    cloud_wrapped_uncached_usd: Number(cloudWrappedUncached.toFixed(2)),
+    cloud_wrapped_cached_usd: Number(cloudWrappedCached.toFixed(2)),
+    self_hosted_est_usd: Number(selfHostedMonthly.toFixed(2)),
+    monthly_savings_from_caching_usd: Number((directUncached - directCached).toFixed(2)),
+    caching_bill_reduction_pct: Number((((directUncached - directCached) / Math.max(directUncached, 1e-9)) * 100).toFixed(1)),
+    monthly_cloud_markup_waste_usd: Number((cloudWrappedCached - directCached).toFixed(2)),
+    cheapest_option: options[0].option,
+    ranked_options: options,
+  };
+}
+
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
     status,
@@ -145,12 +210,26 @@ export default {
     if (request.method === "OPTIONS") return jsonResponse({ ok: true }, 204);
     const url = new URL(request.url);
     try {
+      if (url.pathname === "/.well-known/x402") {
+        return jsonResponse({
+          x402Version: 1,
+          service: "kv-roofline-api",
+          tiers: {
+            free: ["GET /health", "GET /presets", "POST /simulate"],
+            x402: [
+              { endpoint: "POST /batch", price_usd: 0.005, asset: "USDC", network: "base" },
+              { endpoint: "POST /recommend", price_usd: 0.005, asset: "USDC", network: "base" },
+            ],
+            pro: { price_usd_monthly: 49, description: "GPU-cluster capacity & CI/CD cost-regression reports" },
+          },
+        });
+      }
       if (url.pathname === "/health" || url.pathname === "/") {
         return jsonResponse({
           ok: true,
           service: "kv-roofline-api",
-          version: "0.3.0",
-          endpoints: ["GET /health", "GET /presets", "POST /simulate", "POST /batch", "POST /recommend"],
+          version: "0.4.0",
+          endpoints: ["GET /health", "GET /presets", "GET /.well-known/x402", "POST /simulate", "POST /batch", "POST /recommend", "POST /audit-cache-cost"],
           explorer: "https://themoonlightlabs.github.io/kv-roofline/",
           repo: "https://github.com/TheMoonlightLabs/kv-roofline",
         });
@@ -202,7 +281,11 @@ export default {
           top_recommendations: fitting.slice(0, 5),
         });
       }
-      return jsonResponse({ ok: false, error: "Not found. Use GET /health, GET /presets, POST /simulate, POST /batch, or POST /recommend" }, 404);
+      if (url.pathname === "/audit-cache-cost" && request.method === "POST") {
+        const body = await request.json();
+        return jsonResponse({ ok: true, audit: auditCacheCost(body) });
+      }
+      return jsonResponse({ ok: false, error: "Not found. Use GET /health, GET /presets, GET /.well-known/x402, POST /simulate, POST /batch, POST /recommend, or POST /audit-cache-cost" }, 404);
     } catch (err) {
       return jsonResponse({ ok: false, error: err.message || "Bad request" }, 400);
     }
