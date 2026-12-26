@@ -242,6 +242,14 @@ function requireFailClosedX402(request, endpoint, priceUsd) {
   return jsonResponse({ ...paymentReq, reason: "Fail-closed: facilitator cryptographic verification failed" }, 402);
 }
 
+async function sha256Hex(obj) {
+  const data = new TextEncoder().encode(JSON.stringify(obj));
+  const hashBuf = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(hashBuf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
     status,
@@ -277,7 +285,8 @@ export default {
         return jsonResponse({
           ok: true,
           service: "kv-roofline-api",
-          version: "0.4.1",
+          version: "0.4.2",
+          prop2_sha256_proofs: true,
           endpoints: ["GET /health", "GET /presets", "GET /.well-known/x402", "POST /simulate", "POST /batch", "POST /recommend", "POST /audit-cache-cost"],
           explorer: "https://themoonlightlabs.github.io/kv-roofline/",
           repo: "https://github.com/TheMoonlightLabs/kv-roofline",
@@ -293,7 +302,9 @@ export default {
       }
       if (url.pathname === "/simulate" && request.method === "POST") {
         const body = await request.json();
-        return jsonResponse({ ok: true, result: simulate(body) });
+        const result = simulate(body);
+        const sha256_proof = await sha256Hex(result);
+        return jsonResponse({ ok: true, sha256_proof, result });
       }
       if (url.pathname === "/batch" && request.method === "POST") {
         const payErr = requireFailClosedX402(request, "/batch", 0.005);
@@ -336,7 +347,9 @@ export default {
       }
       if (url.pathname === "/audit-cache-cost" && request.method === "POST") {
         const body = await request.json();
-        return jsonResponse({ ok: true, audit: auditCacheCost(body) });
+        const audit = auditCacheCost(body);
+        const sha256_proof = await sha256Hex(audit);
+        return jsonResponse({ ok: true, sha256_proof, audit });
       }
       return jsonResponse({ ok: false, error: "Not found. Use GET /health, GET /presets, GET /.well-known/x402, POST /simulate, POST /batch, POST /recommend, or POST /audit-cache-cost" }, 404);
     } catch (err) {
