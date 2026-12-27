@@ -117,10 +117,13 @@ def simulate_kv_workload(
     block_size: int = 16,
     weight_bytes_per_param: float = 2.0,
     cpu_offload_ratio: float = 0.0,
+    tp_size: int = 1,
 ) -> dict:
     """Simulate KV-cache footprint, OOM cliff, CPU-offload overlap, and decode roofline metrics."""
     if batch_size <= 0 or prompt_len < 0 or gen_len <= 0:
         raise ValueError("batch_size and gen_len must be > 0; prompt_len >= 0")
+    if tp_size <= 0:
+        raise ValueError("tp_size must be >= 1")
     if not (0.0 <= prefix_share_ratio <= 1.0):
         raise ValueError("prefix_share_ratio must be in [0.0, 1.0]")
     if kv_dtype not in KV_DTYPE_BYTES:
@@ -144,10 +147,11 @@ def simulate_kv_workload(
     hbm_kv_gb = total_kv_gb * (1.0 - cpu_offload_ratio)
     offloaded_kv_gb = total_kv_gb * cpu_offload_ratio
 
-    # Model weights + 10% activation/runtime headroom
+    # Model weights + 10% activation/runtime headroom across tp_size GPUs
     weights_gb = (model.weight_params_b * 1e9 * weight_bytes_per_param) / (1024**3)
-    available_kv_hbm_gb = max(0.0, hw.hbm_capacity_gb * 0.90 - weights_gb)
-    fits_hbm = (weights_gb + hbm_kv_gb) <= (hw.hbm_capacity_gb * 0.90)
+    cluster_hbm_gb = hw.hbm_capacity_gb * tp_size
+    available_kv_hbm_gb = max(0.0, cluster_hbm_gb * 0.90 - weights_gb)
+    fits_hbm = (weights_gb + hbm_kv_gb) <= (cluster_hbm_gb * 0.90)
 
     # Max concurrent sequences before OOM (accounting for weights + shared prefix)
     shared_prefix_gb = (shared_prompt_toks * bytes_per_tok * (1.0 - cpu_offload_ratio)) / (1024**3)
@@ -169,9 +173,9 @@ def simulate_kv_workload(
     arithmetic_intensity = decode_flops_per_step / max(total_hbm_read_bytes, 1.0)
 
     ridge_point = (hw.peak_tflops_fp16 * 1e12) / (hw.hbm_bandwidth_gbps * 1e9)
-    mem_time_s = total_hbm_read_bytes / (hw.hbm_bandwidth_gbps * 1e9)
-    comp_time_s = decode_flops_per_step / (hw.peak_tflops_fp16 * 1e12)
-    offload_time_s = (kv_read_bytes_per_step * cpu_offload_ratio) / (hw.pcie_bw_gbps * 1e9)
+    mem_time_s = total_hbm_read_bytes / (hw.hbm_bandwidth_gbps * tp_size * 1e9)
+    comp_time_s = decode_flops_per_step / (hw.peak_tflops_fp16 * tp_size * 1e12)
+    offload_time_s = (kv_read_bytes_per_step * cpu_offload_ratio) / (hw.pcie_bw_gbps * tp_size * 1e9)
 
     cpu_offload_bound = offload_time_s > max(mem_time_s, comp_time_s)
     step_time_s = max(mem_time_s, comp_time_s, offload_time_s)
@@ -185,12 +189,13 @@ def simulate_kv_workload(
 
     throughput_tok_s = batch_size / max(step_time_s, 1e-9)
     tokens_per_hour = throughput_tok_s * 3600.0
-    cost_per_1m_tokens_usd = (hw.hourly_usd / max(tokens_per_hour, 1.0)) * 1e6
+    cost_per_1m_tokens_usd = ((hw.hourly_usd * tp_size) / max(tokens_per_hour, 1.0)) * 1e6
 
     return {
         "model": model.name,
         "attention_type": model.attention_type,
         "hardware": hw.name,
+        "tp_size": tp_size,
         "kv_dtype": kv_dtype,
         "batch_size": batch_size,
         "prompt_len": prompt_len,
@@ -202,7 +207,7 @@ def simulate_kv_workload(
         "weights_gb": round(weights_gb, 3),
         "kv_cache_gb": round(hbm_kv_gb, 4),
         "offloaded_kv_gb": round(offloaded_kv_gb, 4),
-        "hbm_capacity_gb": hw.hbm_capacity_gb,
+        "hbm_capacity_gb": cluster_hbm_gb,
         "fits_hbm": fits_hbm,
         "max_concurrent_seqs": max_concurrent_seqs,
         "arithmetic_intensity_flops_per_byte": round(arithmetic_intensity, 3),
