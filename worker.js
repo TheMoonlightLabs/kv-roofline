@@ -28,11 +28,9 @@ const HARDWARE_PRESETS = {
   "b200-sxm": { name: "b200-sxm", peak_tflops_fp16: 2250.0, hbm_bandwidth_gbps: 8000.0, hbm_capacity_gb: 192.0, pcie_bw_gbps: 128.0, hourly_usd: 5.50 },
 };
 
-const round1 = (x) => Math.round(x * 10) / 10;
 const round2 = (x) => Math.round(x * 100) / 100;
 const round3 = (x) => Math.round(x * 1000) / 1000;
 const round4 = (x) => Math.round(x * 10000) / 10000;
-
 const TEXT_ENCODER = new TextEncoder();
 const HEX_BYTES = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
 
@@ -267,6 +265,10 @@ const BASE_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
+  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
 };
 
 const STATIC_CACHE_HEADERS = {
@@ -294,7 +296,7 @@ const STATIC_X402_JSON = JSON.stringify({
 const STATIC_HEALTH_JSON = JSON.stringify({
   ok: true,
   service: "kv-roofline-api",
-  version: "0.4.3",
+  version: "0.4.5",
   prop2_sha256_proofs: true,
   endpoints: ["GET /health", "GET /presets", "GET /.well-known/x402", "POST /simulate", "POST /batch", "POST /recommend", "POST /audit-cache-cost"],
   explorer: "https://themoonlightlabs.github.io/kv-roofline/",
