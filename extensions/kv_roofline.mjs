@@ -1,5 +1,5 @@
 // KV-Roofline Pi Extension — Native LLM KV-Cache & Serving Capacity Tool
-// Calls live KV-Roofline v0.4.3 API (art-14) with prop-2 SHA-256 proofs.
+// Calls live KV-Roofline v0.4.2 API (art-14) with prop-2 SHA-256 proofs.
 
 export default function kvRooflineExtension(pi) {
   pi.registerTool({
