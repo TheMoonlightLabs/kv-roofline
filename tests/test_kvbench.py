@@ -1,7 +1,14 @@
 import json
+import os
+import sys
 import unittest
 from io import StringIO
 from unittest.mock import patch
+
+# Ensure src is on sys.path even when tests are executed directly without PYTHONPATH=src
+_SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src"))
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
 
 from kvbench.cli import main
 from kvbench.roofline import (
