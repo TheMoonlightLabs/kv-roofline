@@ -28,6 +28,14 @@ const HARDWARE_PRESETS = {
   "b200-sxm": { name: "b200-sxm", peak_tflops_fp16: 2250.0, hbm_bandwidth_gbps: 8000.0, hbm_capacity_gb: 192.0, pcie_bw_gbps: 128.0, hourly_usd: 5.50 },
 };
 
+const round1 = (x) => Math.round(x * 10) / 10;
+const round2 = (x) => Math.round(x * 100) / 100;
+const round3 = (x) => Math.round(x * 1000) / 1000;
+const round4 = (x) => Math.round(x * 10000) / 10000;
+
+const TEXT_ENCODER = new TextEncoder();
+const HEX_BYTES = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+
 function kvBytesPerToken(model, kvDtype = "bf16") {
   if (kvDtype === "2kb_shared") return 2048;
   const dtypeB = KV_DTYPE_BYTES[kvDtype];
@@ -115,19 +123,19 @@ function simulate(params) {
     cpu_offload_ratio: cpuOffload,
     kv_bytes_per_token: bytesPerTok,
     effective_kv_tokens: effectiveKvToks,
-    weights_gb: Number(weightsGb.toFixed(3)),
-    kv_cache_gb: Number(hbmKvGb.toFixed(4)),
-    offloaded_kv_gb: Number(offloadedKvGb.toFixed(4)),
+    weights_gb: round3(weightsGb),
+    kv_cache_gb: round4(hbmKvGb),
+    offloaded_kv_gb: round4(offloadedKvGb),
     hbm_capacity_gb: clusterHbmGb,
     fits_hbm: fitsHbm,
     max_concurrent_seqs: maxConcurrent,
-    arithmetic_intensity_flops_per_byte: Number(ai.toFixed(3)),
-    ridge_point_flops_per_byte: Number(ridge.toFixed(2)),
+    arithmetic_intensity_flops_per_byte: round3(ai),
+    ridge_point_flops_per_byte: round2(ridge),
     regime,
     cpu_offload_bound: cpuOffloadBound,
-    est_tpot_ms: Number((stepTime * 1000).toFixed(3)),
-    est_throughput_tok_s: Number(throughput.toFixed(2)),
-    cost_per_1m_tokens_usd: Number(costPer1M.toFixed(4)),
+    est_tpot_ms: round3(stepTime * 1000),
+    est_throughput_tok_s: round2(throughput),
+    cost_per_1m_tokens_usd: round4(costPer1M),
   };
 }
 
@@ -246,62 +254,73 @@ function requireFailClosedX402(request, endpoint, priceUsd) {
 }
 
 async function sha256Hex(obj) {
-  const data = new TextEncoder().encode(JSON.stringify(obj));
+  const data = TEXT_ENCODER.encode(JSON.stringify(obj));
   const hashBuf = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(hashBuf))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  const bytes = new Uint8Array(hashBuf);
+  let hex = "";
+  for (let i = 0; i < bytes.length; i++) hex += HEX_BYTES[bytes[i]];
+  return hex;
 }
 
+const BASE_HEADERS = {
+  "Content-Type": "application/json; charset=utf-8",
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
+};
+
+const STATIC_CACHE_HEADERS = {
+  ...BASE_HEADERS,
+  "Cache-Control": "public, max-age=300, stale-while-revalidate=60",
+};
+
 function jsonResponse(data, status = 200) {
-  return new Response(JSON.stringify(data, null, 2), {
-    status,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
-    },
-  });
+  return new Response(JSON.stringify(data), { status, headers: BASE_HEADERS });
 }
+
+const STATIC_X402_JSON = JSON.stringify({
+  x402Version: 1,
+  service: "kv-roofline-api",
+  tiers: {
+    free: ["GET /health", "GET /presets", "POST /simulate"],
+    x402: [
+      { endpoint: "POST /batch", price_usd: 0.005, asset: "USDC", network: "base" },
+      { endpoint: "POST /recommend", price_usd: 0.005, asset: "USDC", network: "base" },
+    ],
+    pro: { price_usd_monthly: 49, description: "GPU-cluster capacity & CI/CD cost-regression reports" },
+  },
+});
+
+const STATIC_HEALTH_JSON = JSON.stringify({
+  ok: true,
+  service: "kv-roofline-api",
+  version: "0.4.3",
+  prop2_sha256_proofs: true,
+  endpoints: ["GET /health", "GET /presets", "GET /.well-known/x402", "POST /simulate", "POST /batch", "POST /recommend", "POST /audit-cache-cost"],
+  explorer: "https://themoonlightlabs.github.io/kv-roofline/",
+  repo: "https://github.com/TheMoonlightLabs/kv-roofline",
+});
+
+const STATIC_PRESETS_JSON = JSON.stringify({
+  ok: true,
+  models: MODEL_PRESETS,
+  hardware: HARDWARE_PRESETS,
+  kv_dtypes: Object.keys(KV_DTYPE_BYTES),
+});
 
 export default {
   async fetch(request) {
-    if (request.method === "OPTIONS") return jsonResponse({ ok: true }, 204);
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: BASE_HEADERS });
     const url = new URL(request.url);
     try {
       if (url.pathname === "/.well-known/x402") {
-        return jsonResponse({
-          x402Version: 1,
-          service: "kv-roofline-api",
-          tiers: {
-            free: ["GET /health", "GET /presets", "POST /simulate"],
-            x402: [
-              { endpoint: "POST /batch", price_usd: 0.005, asset: "USDC", network: "base" },
-              { endpoint: "POST /recommend", price_usd: 0.005, asset: "USDC", network: "base" },
-            ],
-            pro: { price_usd_monthly: 49, description: "GPU-cluster capacity & CI/CD cost-regression reports" },
-          },
-        });
+        return new Response(STATIC_X402_JSON, { status: 200, headers: STATIC_CACHE_HEADERS });
       }
       if (url.pathname === "/health" || url.pathname === "/") {
-        return jsonResponse({
-          ok: true,
-          service: "kv-roofline-api",
-          version: "0.4.3",
-          prop2_sha256_proofs: true,
-          endpoints: ["GET /health", "GET /presets", "GET /.well-known/x402", "POST /simulate", "POST /batch", "POST /recommend", "POST /audit-cache-cost"],
-          explorer: "https://themoonlightlabs.github.io/kv-roofline/",
-          repo: "https://github.com/TheMoonlightLabs/kv-roofline",
-        });
+        return new Response(STATIC_HEALTH_JSON, { status: 200, headers: STATIC_CACHE_HEADERS });
       }
       if (url.pathname === "/presets") {
-        return jsonResponse({
-          ok: true,
-          models: MODEL_PRESETS,
-          hardware: HARDWARE_PRESETS,
-          kv_dtypes: Object.keys(KV_DTYPE_BYTES),
-        });
+        return new Response(STATIC_PRESETS_JSON, { status: 200, headers: STATIC_CACHE_HEADERS });
       }
       if (url.pathname === "/simulate" && request.method === "POST") {
         const body = await request.json();
