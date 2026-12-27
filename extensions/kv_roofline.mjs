@@ -12,6 +12,7 @@ export default function kvRooflineExtension(pi) {
       properties: {
         model: { type: "string", description: "Model preset (qwen3-4b, llama-3-8b, llama-3-70b, qwen-2.5-32b, deepseek-v3, mistral-7b)" },
         hw: { type: "string", description: "GPU preset (l4-24gb, rtx-4090, l40s, a100-80gb, h100-sxm, h200-sxm, b200-sxm)" },
+        tp_size: { type: "number", description: "Multi-GPU tensor parallelism degree (1, 2, 4, 8, 16)" },
         kv_dtype: { type: "string", description: "KV precision (bf16, fp8, int4, 2kb_shared)" },
         batch_size: { type: "number", description: "Concurrent batch size" },
         prompt_len: { type: "number", description: "Prompt length in tokens" },
