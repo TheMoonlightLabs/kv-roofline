@@ -73,6 +73,16 @@ class TestKVRoopline(unittest.TestCase):
         self.assertEqual(audit["monthly_cloud_markup_waste_usd"], 691.5)
         self.assertLess(audit["self_hosted_est_usd"], audit["direct_api_cached_usd"])
 
+    def test_multi_gpu_tensor_parallelism(self):
+        m = MODEL_PRESETS["deepseek-v3"]
+        hw = HARDWARE_PRESETS["h200-sxm"]
+        single = simulate_kv_workload(m, hw, batch_size=16, prompt_len=32768, gen_len=256, kv_dtype="fp8", tp_size=1)
+        tp16 = simulate_kv_workload(m, hw, batch_size=16, prompt_len=32768, gen_len=256, kv_dtype="fp8", tp_size=16)
+        self.assertFalse(single["fits_hbm"])
+        self.assertTrue(tp16["fits_hbm"])
+        self.assertEqual(tp16["hbm_capacity_gb"], 2256.0)
+        self.assertGreater(tp16["est_throughput_tok_s"], single["est_throughput_tok_s"] * 10)
+
 
 if __name__ == "__main__":
     unittest.main()
