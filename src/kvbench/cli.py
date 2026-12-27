@@ -34,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--gen", type=int, default=256)
     run_p.add_argument("--prefix-share", type=float, default=0.0)
     run_p.add_argument("--cpu-offload", type=float, default=0.0)
+    run_p.add_argument("--tp-size", type=int, default=1)
     run_p.add_argument("--format", default="json", choices=["json", "csv"])
 
     suite_p = sub.add_parser("suite", help="Run the full deterministic benchmark suite")
@@ -95,6 +96,7 @@ def main(argv: list[str] | None = None) -> int:
         prefix_share_ratio=args.prefix_share,
         kv_dtype=args.kv_dtype,
         cpu_offload_ratio=args.cpu_offload,
+        tp_size=args.tp_size,
     )
     if args.format == "json":
         print(json.dumps(res, indent=2))
